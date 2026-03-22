@@ -1,0 +1,16 @@
+# Secrets — never commit this
+.streamlit/secrets.toml
+
+# Local sample data — not pushed to GitHub
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# OS
+.DS_Store
