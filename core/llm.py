@@ -38,7 +38,7 @@ def generate_sql(
     schema: str,
     provider: str,
     api_key: str,
-    column_hints: dict | None = None,
+    required_dimensions: list[str] | None = None,
 ) -> str:
     """
     Generate a SQL query from a natural language question using the selected provider.
@@ -48,9 +48,9 @@ def generate_sql(
         schema: The database schema description (from core.schema).
         provider: One of the keys in config.PROVIDERS.
         api_key: The API key for the selected provider.
-        column_hints: Optional dict with 'x_column' and 'y_column' keys from the planner.
-                      When provided, the SQL must alias aggregated columns to match these names
-                      so that chart rendering works correctly.
+        required_dimensions: Optional list of column descriptions from the data planner.
+                             When provided, the SQL must return columns matching these specs
+                             so that chart rendering works correctly.
 
     Returns:
         A SQL string, or a string starting with "ERROR:" if generation failed.
@@ -61,11 +61,10 @@ def generate_sql(
     )
 
     prompt = f"Schema:\n{schema}\n\nQuestion: {question}"
-    if column_hints:
+    if required_dimensions:
+        dims = "\n".join(f"  - {d}" for d in required_dimensions)
         prompt += (
-            f"\n\nIMPORTANT: The result must include columns named exactly:"
-            f" '{column_hints['x_column']}' and '{column_hints['y_column']}'."
-            f" Use AS aliases if needed so these exact names appear in the output."
+            f"\n\nThe query result must include these columns (use AS aliases as needed):\n{dims}"
         )
 
     if provider == "Anthropic":

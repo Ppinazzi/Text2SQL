@@ -8,10 +8,11 @@ from langfuse import get_client, observe
 import config
 from core.guard import validate_sql
 from core.llm import fix_sql, generate_sql
-from core.planner import plan
+from core.planner import data_plan
 from core.query import run_query
 from core.tools.chart_tool import make_chart
 from core.tools.summary_tool import summarize
+from core.tools.viz_planner import plan_viz
 
 
 @dataclass
@@ -36,15 +37,16 @@ def run(
     api_key: str,
 ) -> AgentResult:
     """
-    Agentic loop: plan → generate SQL → validate → execute → self-heal → chart.
+    Agentic loop: data_plan → generate SQL → validate → execute → self-heal → viz_plan → chart.
 
     Steps:
-    1. Planner decides if the answer needs a chart and what kind.
-    2. Generate SQL from the question.
+    1. Data planner decides if a chart is needed and what data shape the SQL must produce.
+    2. Generate SQL informed by the required data shape.
     3. Validate SQL safety (SELECT only, no injection).
     4. Execute SQL against SQLite.
-    5. If execution fails, send the error back to the LLM and retry.
-    6. If a chart was planned, generate it from the result DataFrame.
+    5. If execution fails, send the error back to the LLM and retry (self-healing).
+    6. Viz planner maps real DataFrame columns to chart axes.
+    7. Summarize the result in plain language.
 
     Args:
         question: The user's plain-language question.
@@ -61,16 +63,17 @@ def run(
         metadata={"provider": provider},
     )
 
-    # Step 1: plan — decide if a chart is needed (runs in parallel with intent)
-    plan_result = plan(question, schema, provider, api_key)
+    # Step 1: data plan — decide chart need and required data shape
+    data_plan_result = data_plan(question, schema, provider, api_key)
 
-    # Step 2: generate SQL — pass column hints so aliases match the planner's predictions
-    column_hints = (
-        {"x_column": plan_result.x_column, "y_column": plan_result.y_column}
-        if plan_result.needs_chart
-        else None
+    # Step 2: generate SQL — inform the generator about required dimensions
+    sql = generate_sql(
+        question,
+        schema,
+        provider,
+        api_key,
+        required_dimensions=data_plan_result.required_dimensions or None,
     )
-    sql = generate_sql(question, schema, provider, api_key, column_hints=column_hints)
 
     if sql.startswith("ERROR:"):
         return AgentResult(sql=sql, success=False, error=sql)
@@ -79,16 +82,26 @@ def run(
 
     for attempt in range(1, config.MAX_RETRIES + 1):
         try:
-            # Step 3: guard — reject non-SELECT SQL before touching the database
+            # Step 3: guard — reject non-SELECT SQL
             validate_sql(sql)
 
             # Step 4: execute
             df = run_query(sql, conn)
 
-            # Step 5: generate chart if planned
-            chart = make_chart(df, plan_result)
+            # Step 5: viz plan — map real columns to chart axes (post-query)
+            chart = None
+            if data_plan_result.needs_chart and not df.empty:
+                viz = plan_viz(
+                    question,
+                    df,
+                    data_plan_result.chart_type,
+                    provider,
+                    api_key,
+                )
+                if viz is not None:
+                    chart = make_chart(df, viz)
 
-            # Step 6: summarize result in plain language
+            # Step 6: summarize
             summary = summarize(question, df, provider, api_key)
 
             get_client().update_current_span(
@@ -123,5 +136,5 @@ def run(
                     healing_log=healing_log,
                 )
 
-            # Step 6: ask the LLM to fix the SQL
+            # Self-heal: ask the LLM to fix the SQL
             sql = fix_sql(question, schema, sql, error_msg, provider, api_key)
